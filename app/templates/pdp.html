@@ -1,0 +1,111 @@
+{#- Product detail page. Every variant keeps the data-testid of what it changes (app/contract.py). -#}
+{%- macro cta() -%}
+<button type="button" class="cta" data-testid="add-to-cart">Add to cart</button>
+{%- endmacro -%}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ product.title }}</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; color: #1d1d1b; }
+    header { display: flex; justify-content: space-between; padding: 12px 24px; border-bottom: 1px solid #e5e2dc; }
+    main { max-width: 960px; margin: 0 auto; padding: 24px; display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+    .gallery { background: #f1eee8; aspect-ratio: 4 / 5; border-radius: 8px; }
+    .price { font-size: 22px; } .price s { color: #8a8780; margin-right: 8px; }
+    .installments { display: block; font-size: 14px; color: #5b5953; }
+    .sizes button { min-width: 44px; padding: 8px; margin: 0 6px 6px 0; border: 1px solid #c9c5bd; background: #fff; border-radius: 6px; }
+    .sizes button[aria-checked="true"] { border-color: #1d1d1b; background: #1d1d1b; color: #fff; }
+    .cta { width: 100%; padding: 14px; font-size: 16px; background: #1d1d1b; color: #fff; border: 0; border-radius: 6px; cursor: pointer; }
+    .top-cta { max-width: 960px; margin: 16px auto 0; padding: 0 24px; }
+    .sticky-cta { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 24px; background: #fff; box-shadow: 0 -2px 8px rgba(0,0,0,.08); }
+    .reco { max-width: 960px; margin: 24px auto 120px; padding: 0 24px; }
+    .reco ul { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .reco.carousel ul { display: flex; overflow-x: auto; }
+    .reco li { border: 1px solid #e5e2dc; border-radius: 8px; padding: 12px; min-width: 200px; }
+    [role="alert"] { color: #b3261e; }
+  </style>
+</head>
+<body data-experiments='{{ xp_json }}' data-sku="{{ product.sku }}">
+  <header>
+    <strong>Shop</strong>
+    <span>Cart (<span data-testid="cart-count">0</span>)</span>
+  </header>
+
+  {% if xp.cta_position == "top" %}<div class="top-cta">{{ cta() }}</div>{% endif %}
+
+  <main>
+    <div class="gallery" aria-label="Product images"></div>
+    <section aria-label="Buy box">
+      <h1 data-testid="product-title">{{ product.title }}</h1>
+
+      <p class="price">
+        {% if xp.price_display == "strikethrough" %}
+          <s data-testid="compare-at-price" data-amount="{{ '%.2f'|format(product.compare_at) }}">${{ '%.2f'|format(product.compare_at) }}</s>
+        {% endif %}
+        {% if not (xp.price_display == "installments" and seeded_bug == "installments_hides_price") %}
+          <span data-testid="price" data-amount="{{ '%.2f'|format(product.price) }}">${{ '%.2f'|format(product.price) }}</span>
+        {% endif %}
+        {% if xp.price_display == "installments" %}
+          <span class="installments" data-testid="installments">or 4 payments of ${{ '%.2f'|format(installment) }}</span>
+        {% endif %}
+      </p>
+
+      {% if xp.size_selector == "buttons" %}
+        <div class="sizes" data-testid="size-selector" role="radiogroup" aria-label="Size">
+          {% for s in product.sizes %}<button type="button" role="radio" aria-checked="false" data-size="{{ s }}">{{ s }}</button>{% endfor %}
+        </div>
+      {% else %}
+        <div data-testid="size-selector">
+          <label for="size">Size</label>
+          <select id="size" aria-label="Size">
+            <option value="">Choose a size</option>
+            {% for s in product.sizes %}<option value="{{ s }}">{{ s }}</option>{% endfor %}
+          </select>
+        </div>
+      {% endif %}
+
+      <div role="alert" data-testid="form-error"></div>
+      {% if xp.cta_position == "control" %}{{ cta() }}{% endif %}
+      <div role="status" data-testid="cart-status"></div>
+    </section>
+  </main>
+
+  {% if xp.recommendations != "off" %}
+  <section class="reco {{ 'carousel' if xp.recommendations == 'carousel' else 'grid' }}" data-testid="recommendations" aria-label="You may also like">
+    <h2>You may also like</h2>
+    <ul>
+      {% for r in recommendations %}<li data-testid="reco-item"><a href="/product/{{ r.sku }}">{{ r.title }}</a> ${{ '%.2f'|format(r.price) }}</li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if xp.cta_position == "sticky" %}<div class="sticky-cta">{{ cta() }}</div>{% endif %}
+
+  <script>
+    const sku = document.body.dataset.sku;
+    let size = "";
+    document.querySelectorAll('[role="radio"][data-size]').forEach(b => b.addEventListener("click", () => {
+      document.querySelectorAll('[role="radio"][data-size]').forEach(o => o.setAttribute("aria-checked", "false"));
+      b.setAttribute("aria-checked", "true");
+      size = b.dataset.size;
+    }));
+    const select = document.getElementById("size");
+    if (select) select.addEventListener("change", () => { size = select.value; });
+
+    document.querySelector('[data-testid="add-to-cart"]').addEventListener("click", async () => {
+      const error = document.querySelector('[data-testid="form-error"]');
+      const status = document.querySelector('[data-testid="cart-status"]');
+      error.textContent = ""; status.textContent = "";
+      if (!size) { error.textContent = "Please choose a size"; return; }
+      const r = await fetch("/api/cart", {method: "POST", headers: {"Content-Type": "application/json"},
+                                          body: JSON.stringify({sku, size})});
+      if (!r.ok) { error.textContent = "Could not add to cart"; return; }
+      const cart = await r.json();
+      document.querySelector('[data-testid="cart-count"]').textContent = cart.count;
+      status.textContent = "Added to cart";
+    });
+  </script>
+</body>
+</html>

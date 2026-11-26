@@ -1,0 +1,101 @@
+# What runs when, and why:
+#   pull request  unit + contract (all 54 variant combinations, no browser) + API, and the UI
+#                 tests on the `pr` matrix: every variant on its own. Minutes, blocks merge.
+#   push to main  the same, with the UI on the `main` matrix: + every pair of variants that share
+#                 a page zone (they can interact).
+#   nightly       the `nightly` matrix: + all pairs across experiments + a dated random sample.
+#   manual        any matrix, optionally with a planted experiment bug to demo attribution.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      matrix:
+        description: Variant matrix for the UI tests
+        type: choice
+        options: [smoke, pr, main, nightly]
+        default: main
+      seeded_bug:
+        description: Plant an experiment bug (demo of failure attribution)
+        type: choice
+        options: ["none", "installments_hides_price"]
+        default: "none"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PDP_SEEDED_BUG: ${{ inputs.seeded_bug != 'none' && inputs.seeded_bug || '' }}
+
+jobs:
+  fast:
+    name: Unit, contract, API
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Variant matrix
+        run: python -m tools.variant_matrix | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Tests
+        run: >
+          pytest -m "unit or contract or api"
+          --results-json artifacts/fast.json --junitxml artifacts/fast-junit.xml
+      - name: Failure attribution
+        if: always()
+        run: python -m tools.attribute_failures artifacts/fast.json --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fast-results
+          path: artifacts/
+
+  ui:
+    name: UI (${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'schedule' && 'nightly' || inputs.matrix || 'main' }} matrix)
+    runs-on: ubuntu-24.04
+    env:
+      MATRIX: ${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'schedule' && 'nightly' || inputs.matrix || 'main' }}
+      UI_REQUIRED: "1"  # a missing browser fails the job instead of skipping the tests
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: UI tests
+        # One retry, recorded as flaky in the results, never as a clean pass.
+        run: >
+          pytest -m ui --matrix "$MATRIX" --reruns 1 --reruns-delay 1
+          --results-json artifacts/ui.json --junitxml artifacts/ui-junit.xml
+          --alluredir artifacts/allure-results
+      - name: Failure attribution
+        if: always()
+        run: python -m tools.attribute_failures artifacts/ui.json --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ui-results-${{ env.MATRIX }}
+          path: artifacts/
+
+  result:
+    name: CI result
+    needs: [fast, ui]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "fast=${{ needs.fast.result }} ui=${{ needs.ui.result }}"
+          test "${{ needs.fast.result }}" = success && test "${{ needs.ui.result }}" = success

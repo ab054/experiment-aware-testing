@@ -1,0 +1,53 @@
+# Experiments running on the product detail page (PDP).
+#
+# This file stands in for LaunchDarkly / Optimizely. It is also the test contract: for every
+# variant it says which page capabilities it adds or removes, so tests know what to expect
+# without hard-coding layouts.
+#
+#   zone       part of the page the experiment changes; experiments in the same zone can
+#              interact, so the test matrix covers their combinations (tools/variant_matrix.py)
+#   weight     share of users, in percent; the weights of one experiment add up to 100
+#   removes    capabilities this variant takes off the page on purpose
+#   adds       capabilities this variant puts on the page
+#
+# Capabilities every variant must keep are listed under `required`.
+
+salt: pdp-2026-11
+
+required: [title, price, size_selector, add_to_cart]
+
+experiments:
+  cta_position:
+    description: Where the Add to cart button sits
+    zone: buy_box
+    enabled: true
+    variants:
+      control: {weight: 50}
+      top: {weight: 25}
+      sticky: {weight: 25}
+
+  price_display:
+    description: How the price is shown
+    zone: buy_box
+    enabled: true
+    variants:
+      control: {weight: 50}
+      strikethrough: {weight: 25, adds: [compare_at_price]}
+      installments: {weight: 25, adds: [installments]}
+
+  size_selector:
+    description: Same job, different UI structure
+    zone: buy_box
+    enabled: true
+    variants:
+      control: {weight: 50}   # a <select> dropdown
+      buttons: {weight: 50}   # a radio group of buttons
+
+  recommendations:
+    description: The "you may also like" module
+    zone: below_fold
+    enabled: true
+    variants:
+      control: {weight: 34, adds: [recommendations]}   # grid
+      carousel: {weight: 33, adds: [recommendations]}
+      "off": {weight: 33}                              # removed on purpose; quoted, or YAML reads it as false
