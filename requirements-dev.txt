@@ -4,3 +4,4 @@ httpx==0.28.1
 playwright==1.63.0
 pytest-rerunfailures==16.7
 allure-pytest==2.15.0
+pytest-xdist==3.8.0

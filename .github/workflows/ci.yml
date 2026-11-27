@@ -78,7 +78,7 @@ jobs:
       - name: UI tests
         # One retry, recorded as flaky in the results, never as a clean pass.
         run: >
-          pytest -m ui --matrix "$MATRIX" --reruns 1 --reruns-delay 1
+          pytest -m ui --matrix "$MATRIX" -n auto --reruns 1 --reruns-delay 1
           --results-json artifacts/ui.json --junitxml artifacts/ui-junit.xml
           --alluredir artifacts/allure-results
       - name: Failure attribution

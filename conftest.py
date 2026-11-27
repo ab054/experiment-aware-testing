@@ -18,7 +18,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def pytest_configure(config: pytest.Config) -> None:
     path = config.getoption("--results-json")
-    if path:
+    is_xdist_worker = hasattr(config, "workerinput")  # with -n, only the controller writes the file
+    if path and not is_xdist_worker:
         config.pluginmanager.register(ResultsRecorder(Path(path)), "results-recorder")
 
 
