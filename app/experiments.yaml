@@ -22,9 +22,10 @@ experiments:
     zone: buy_box
     enabled: true
     variants:
-      control: {weight: 50}
-      top: {weight: 25}
-      sticky: {weight: 25}
+      control: {weight: 40}   # inline, under the size selector
+      top: {weight: 20}       # above the product, before the gallery
+      bottom: {weight: 20}    # at the end of the page, below recommendations
+      sticky: {weight: 20}    # a bar fixed to the bottom of the viewport
 
   price_display:
     description: How the price is shown

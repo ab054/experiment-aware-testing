@@ -19,8 +19,10 @@
     .sizes button[aria-checked="true"] { border-color: #1d1d1b; background: #1d1d1b; color: #fff; }
     .cta { width: 100%; padding: 14px; font-size: 16px; background: #1d1d1b; color: #fff; border: 0; border-radius: 6px; cursor: pointer; }
     .top-cta { max-width: 960px; margin: 16px auto 0; padding: 0 24px; }
+    .bottom-cta { max-width: 960px; margin: 0 auto 48px; padding: 0 24px; }
     .sticky-cta { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 24px; background: #fff; box-shadow: 0 -2px 8px rgba(0,0,0,.08); }
     .reco { max-width: 960px; margin: 24px auto 120px; padding: 0 24px; }
+    .gallery { min-height: 520px; }  /* tall enough that a bottom CTA is below the fold */
     .reco ul { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
     .reco.carousel ul { display: flex; overflow-x: auto; }
     .reco li { border: 1px solid #e5e2dc; border-radius: 8px; padding: 12px; min-width: 200px; }
@@ -81,6 +83,7 @@
   </section>
   {% endif %}
 
+  {% if xp.cta_position == "bottom" %}<div class="bottom-cta">{{ cta() }}</div>{% endif %}
   {% if xp.cta_position == "sticky" %}<div class="sticky-cta">{{ cta() }}</div>{% endif %}
 
   <script>
