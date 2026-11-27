@@ -46,11 +46,10 @@
         {% if xp.price_display == "strikethrough" %}
           <s data-testid="compare-at-price" data-amount="{{ '%.2f'|format(product.compare_at) }}">${{ '%.2f'|format(product.compare_at) }}</s>
         {% endif %}
-        {% if not (xp.price_display == "installments" and seeded_bug == "installments_hides_price") %}
-          <span data-testid="price" data-amount="{{ '%.2f'|format(product.price) }}">${{ '%.2f'|format(product.price) }}</span>
-        {% endif %}
         {% if xp.price_display == "installments" %}
           <span class="installments" data-testid="installments">or 4 payments of ${{ '%.2f'|format(installment) }}</span>
+        {% elif not seeded_bug == "installments_hides_price" %}
+          <span data-testid="price" data-amount="{{ '%.2f'|format(product.price) }}">${{ '%.2f'|format(product.price) }}</span>
         {% endif %}
       </p>
 
