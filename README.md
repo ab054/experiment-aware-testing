@@ -382,6 +382,7 @@ playwright install chromium
 pytest                                   # everything: 159 tests
 pytest -m "unit or contract or api"      # no browser: 123 tests, about 1 s
 pytest -m ui --matrix main -n 4          # the browser on the main tier, in parallel
+pytest -m ui --matrix smoke --headed --slowmo 500    # watch the tests drive a visible browser
 
 python -m tools.variant_matrix --tier main --list
 
