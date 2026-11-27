@@ -404,6 +404,23 @@ Its tests use a fake model; one of them runs the whole path on the real reposito
 planted bug and checks that the proposed template fix is verified. It needs an
 `ANTHROPIC_API_KEY` repository secret; without one, the comment says so.
 
+**A real run, and what it took to get there.** [PR #5](../../pull/5) is a demo: a refactor
+described as "no visual change" that merges the price and installments conditions into one
+`if/elif`, which quietly drops the price in the installments variant. 27 test runs failed in 4
+test functions. The bot's runs on it:
+
+| Run | Diagnoses | Fixes verified | What was wrong, and the fix |
+|---|---|---|---|
+| 1 | 0 of 4 usable | 0 | Answers were cut off at the token limit, and a greedy `{.*}` match ended inside a Jinja patch full of braces. Fixed: more tokens, parse the first complete JSON object, name truncation clearly (PR #6). |
+| 2 | 4 of 4 right (`experiment_bug`, correct cause) | 2 | Two correct patches had miscounted `@@` hunk headers, a common model mistake. Fixed: retry `git apply --recount` (PR #7). |
+| 3 | 4 of 4 right | **4**, UI tests re-run in the browser | ([comment](../../pull/5#issuecomment-7210716106)) |
+
+This is one bug, not a benchmark, so no accuracy is claimed. It does show the point of the
+design: the model's output is never trusted until plain code has checked and re-run it, and
+each failure of the bot was found by looking at its real output, then fixed with a test.
+I first opened the demo with a description that named the bug ([PR #4](../../pull/4)), which
+would have handed the model the answer, so I closed it and reopened with a neutral one.
+
 ---
 
 ## Run it
