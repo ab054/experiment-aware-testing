@@ -1,8 +1,11 @@
-"""Root pytest config: layer markers, the matrix tier option, the results recorder."""
+"""Root pytest config: layer markers, the matrix tier option, the results recorder, the HTML report."""
+import html
+import json
 from pathlib import Path
 
 import pytest
 
+from app.experiments import CONTROL
 from tests.framework.results import ResultsRecorder
 from tools.variant_matrix import TIERS
 
@@ -30,3 +33,17 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if not any(item.get_closest_marker(layer) for layer in LAYERS):
             raise pytest.UsageError(f"{item.nodeid} has no layer marker; use one of {LAYERS}")
+
+
+# --- HTML report (pytest-html, `--html report.html`): a "Variants" column on every row ---------
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_html_results_table_header(cells: list[str]) -> None:
+    cells.insert(2, "<th>Variants</th>")
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_html_results_table_row(report: pytest.TestReport, cells: list[str]) -> None:
+    variants = next((json.loads(v) for k, v in report.user_properties if k == "experiments"), {})
+    changed = ", ".join(f"{k}={v}" for k, v in variants.items() if v != CONTROL) or ("all control" if variants else "")
+    cells.insert(2, f"<td>{html.escape(changed)}</td>")

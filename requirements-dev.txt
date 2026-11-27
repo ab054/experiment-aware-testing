@@ -5,3 +5,5 @@ playwright==1.63.0
 pytest-rerunfailures==16.7
 allure-pytest==2.15.0
 pytest-xdist==3.8.0
+pytest-html==4.2.0
+anthropic==2.12.0

@@ -58,7 +58,7 @@ the explanations.
 | UI tests frequently break due to layout changes | Locate by test id and accessible role, never by position; behaviour assertions; strategies for controls whose structure varies | The same 4 tests pass on all 4 CTA positions and both size-selector structures |
 | Test coverage is inconsistent across variants | Every one of the 72 versions is checked by the render contract on every PR; the browser runs a tiered matrix that covers every variant on PR and every pair of interacting variants on main | `tests/contract`, `tools/variant_matrix.py` |
 | Failures are hard to attribute to specific experiments | Every result carries its variants; an attribution report compares failure rates with and without each variant | Planted bug → "Suspect: `price_display=installments`. All 24 failures ran in it, and none of the 48 runs without it failed." |
-| Regression suites become slow and unreliable | Checks pushed to the cheapest layer, tiered matrix, parallel runs, forced and verified variants, isolated data, retries recorded as flaky | 123 tests without a browser in ~1 s; UI 36 runs on PR in ~12 s; no flaky runs in repeated runs |
+| Regression suites become slow and unreliable | Checks pushed to the cheapest layer, tiered matrix, parallel runs, forced and verified variants, isolated data, retries recorded as flaky | 175 tests without a browser in ~3 s; UI 36 runs on PR in ~12 s; docs-only PRs start no test job; no flaky runs in repeated runs |
 
 ---
 
@@ -124,9 +124,12 @@ app/                          the system under test (minimal on purpose)
 tests/
   framework/                  experiment context, page object, app server, results plugin
   unit/  contract/  api/  ui/ one folder per layer; every test carries its layer marker
+  triage/                     the AI triage bot, tested with a fake model
 tools/
   variant_matrix.py           which combinations each pipeline tier runs
   attribute_failures.py       which variant the failures point at
+  select_jobs.py              which CI jobs a pull request needs
+triage/                       AI triage of failed tests (see Using AI)
 ```
 
 The core of the framework, as a test sees it:
@@ -178,6 +181,10 @@ the main price.
 ```bash
 PDP_SEEDED_BUG=installments_hides_price pytest -m contract --results-json artifacts/r.json
 python -m tools.attribute_failures artifacts/r.json
+
+pytest -m ui --html artifacts/report.html --self-contained-html     # HTML report with variants
+playwright show-trace artifacts/ui/<failed test>/trace.zip         # step-by-step replay of a failure
+python -m tools.select_jobs --files README.md app/templates/pdp.html  # which CI jobs a change needs
 ```
 
 ```text
@@ -227,7 +234,7 @@ The rule: **each check on the cheapest layer that can catch it**.
 
 | Layer | Here | What it owns | Count |
 |---|---|---|---|
-| Unit | `tests/unit` | Allocation (deterministic, weights, independence, disabled experiments, overrides, YAML pitfalls), matrix coverage guarantees, attribution logic | 25 |
+| Unit | `tests/unit`, `tests/triage` | Allocation (deterministic, weights, independence, disabled experiments, overrides, YAML pitfalls), matrix coverage guarantees, attribution, CI job selection, the triage bot with a fake model | 77 |
 | Integration (contract) | `tests/contract` | The app rendered with the real config, in-process, for all 72 versions; the config itself is valid | 82 |
 | API | `tests/api` | Price, sizes and cart are the same in every variant; assignments stable per user and exposed in DOM, API and header; bad overrides rejected | 16 |
 | UI | `tests/ui` | Core shopper flows in a real browser on the selected matrix | 36 / 72 / 120 runs |
@@ -247,7 +254,9 @@ an element). The UI tests check visibility for the flows that matter, on the tie
 | Page object with strategies | Elements by test id and role; strategy per control structure | `tests/framework/product_page.py` |
 | Matrix tiers | One option, `--matrix` with smoke, pr, main or nightly; the same tests serve every pipeline stage | `tools/variant_matrix.py`, `tests/ui/conftest.py` |
 | Results with variants | One JSON record per test (outcome, retries, variants), JUnit, Allure labels `experiment=key=value` | `tests/framework/results.py` |
-| Failure artifacts | Screenshot, DOM, `variants.json` per failed test, also on setup failures | `tests/ui/conftest.py` |
+| Failure artifacts | Screenshot, DOM, `variants.json` and a Playwright trace per failed test, also on setup failures | `tests/ui/conftest.py` |
+| HTML report | pytest-html report with a **Variants** column on every row | `conftest.py` |
+| AI triage | Diagnosis and a verified fix proposal per failed test function, as a PR comment | `triage/` |
 | Layer markers | Every test must declare unit / contract / api / ui, enforced at collection | `conftest.py` |
 
 At company scale this becomes a small internal library. The experiment context wraps the real
@@ -277,15 +286,18 @@ counted and reported, not hidden.
 
 | When | What runs | Why |
 |---|---|---|
-| Every pull request | Unit + contract (all 72 versions) + API; UI on the `pr` tier, in parallel | Minutes; blocks merge; every variant seen at least once |
+| Every pull request | Job selection first: docs-only changes start no test job, pure-logic changes skip the browser. Then unit + contract (all 72 versions) + API; UI on the `pr` tier, in parallel. On failure, AI triage comments on the PR | Minutes; blocks merge; every variant seen at least once |
 | Merge to main | Same, UI on the `main` tier | Catches interactions between variants before deploy |
 | Nightly | UI on the `nightly` tier | Broad coverage off the critical path; a failure opens a ticket, not a red PR |
 | Experiment launch or ramp-up | Contract + UI for that experiment's variants, against staging with the real flag service | The riskiest moment in an experiment's life |
 | Production | A synthetic shopper per live variant (view PDP, add to cart, no checkout); errors and add-to-cart rate tagged by variant | What tests cannot see: real data, real traffic, real targeting |
 
-Implemented in `.github/workflows/ci.yml`: the fast job and the UI job run in parallel, one stable
-**CI result** check gates merge, and the matrix and attribution go into the run summary. A
-manual run can pick any tier and plant the demo bug.
+Implemented in `.github/workflows/ci.yml`: a selection job (`tools/select_jobs.py`: first matching
+rule wins, anything unknown or any non-PR run selects everything), the fast and UI jobs in
+parallel, AI triage when a test failed on a PR, and one stable **CI result** check that gates
+merge (a skipped job counts as passed, a failed one does not). The run summary shows the
+selection, the matrix, the attribution and where the reports are. A manual run can pick any tier
+and plant the demo bug.
 
 **Trade-off.** Running fast and UI jobs in parallel spends browser minutes even when the contract
 already failed. I chose wall-clock feedback over runner cost; gating UI on the fast job is a
@@ -299,6 +311,12 @@ one-line change if cost matters more.
   among runs with it vs. without it. It names a suspect when one variant explains every failure.
   It also says honestly when two variants always ran together (confounded) or when all-control
   fails too (not an experiment problem).
+* **Reports**: the HTML report has a Variants column on every test; each failed UI test keeps a
+  Playwright trace (`playwright show-trace trace.zip`: every step with DOM snapshot, network and
+  console).
+* **AI triage** on a failed PR: one comment with the attribution on top, then per failed test
+  function its variants, a category (`experiment_bug`, `app_regression`, `test_bug`, ...), the
+  evidence, and a proposed patch that was applied in a scratch copy and re-run.
 * **Over time**: Allure or a dashboard filtered by `experiment` label shows which variants fail
   most and which are flaky.
 * **In production**: the same idea on telemetry. Tag errors and add-to-cart conversion with the
@@ -367,8 +385,24 @@ a pair: it committed to this repository through GitHub, and I reviewed every cha
 comments, never auto-merged. Prompts are versioned like code. Acceptance rate and wrong
 suggestions are measured before widening use. Good first uses: failure triage summaries on red
 CI runs, test scaffolds from a page object, and coverage-gap review against the capability list.
-In an earlier project I built a CI bot that diagnoses a failed test, proposes a patch, applies it
-in a scratch copy and re-runs the test before commenting. It never pushes.
+**In this repository: AI triage of failed tests** (`triage/`, the `AI failure triage` CI job).
+When a test fails on a pull request:
+
+1. **Bundle** (plain Python): each failure with its traceback, test source, variants, the page
+   HTML at the moment of failure, and the attribution report.
+2. **Prefilter** (plain Python): known environment problems (no browser, override not applied)
+   are labelled without a model call.
+3. **Diagnose**: one model call per failed *test function* (the same test failing in 24 variant
+   combinations is one problem), capped at 5 per run; versioned prompt; the answer must match a
+   JSON schema; credentials are scrubbed before anything leaves; PR text is fenced as data.
+4. **Verify** (plain Python): the patch is checked against rules (an app fix may not touch
+   tests, nothing in CI or the bot itself), applied in a scratch copy, and the failed test is
+   re-run there, UI tests included. Only then is it called "fix verified".
+5. **Report**: one PR comment, updated in place. It never pushes, commits or merges.
+
+Its tests use a fake model; one of them runs the whole path on the real repository with the
+planted bug and checks that the proposed template fix is verified. It needs an
+`ANTHROPIC_API_KEY` repository secret; without one, the comment says so.
 
 ---
 
@@ -379,8 +413,8 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 playwright install chromium
 
-pytest                                   # everything: 159 tests
-pytest -m "unit or contract or api"      # no browser: 123 tests, about 1 s
+pytest                                   # everything: 211 tests
+pytest -m "unit or contract or api"      # no browser: 175 tests, about 3 s
 pytest -m ui --matrix main -n 4          # the browser on the main tier, in parallel
 pytest -m ui --matrix smoke --headed --slowmo 500    # watch the tests drive a visible browser
 
@@ -388,6 +422,10 @@ python -m tools.variant_matrix --tier main --list
 
 PDP_SEEDED_BUG=installments_hides_price pytest -m contract --results-json artifacts/r.json
 python -m tools.attribute_failures artifacts/r.json
+
+pytest -m ui --html artifacts/report.html --self-contained-html     # HTML report with variants
+playwright show-trace artifacts/ui/<failed test>/trace.zip         # step-by-step replay of a failure
+python -m tools.select_jobs --files README.md app/templates/pdp.html  # which CI jobs a change needs
 
 uvicorn app.main:app --reload            # http://localhost:8000/product/MC-001?xp=cta_position:sticky
 ```
@@ -400,5 +438,8 @@ uvicorn app.main:app --reload            # http://localhost:8000/product/MC-001?
   their test contexts or forced variations, and capability declarations would sit next to the flag.
 * Desktop viewport only. Next: a mobile viewport as a matrix dimension, where sticky and bottom CTAs matter most.
 * PR targeting (run UI only for experiments the diff touches) is described, not implemented; the
-  `pr` tier is small enough here to run in full.
+  `pr` tier is small enough here to run in full. Job selection is coarse on purpose (two jobs).
+* The AI triage has been exercised on the planted bug, not benchmarked: there is no accuracy
+  figure, and none is claimed.
+* Flaky history over time and quarantine with an owner are described (2.4), not built here.
 * No production synthetics or variant-tagged monitoring; described in 2.5 and 2.6.
