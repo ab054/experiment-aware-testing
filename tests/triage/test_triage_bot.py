@@ -28,7 +28,8 @@ class FakeClient:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return SimpleNamespace(content=[SimpleNamespace(type="text", text=reply)])
+        text, stop_reason = reply if isinstance(reply, tuple) else (reply, "end_turn")
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], stop_reason=stop_reason)
 
 
 def failure(**overrides):
@@ -124,6 +125,18 @@ def test_answer_wrapped_in_text_or_fences_is_still_parsed():
 def test_invalid_answers_are_rejected(change):
     with pytest.raises(ValueError):
         diagnose.validate({**GOOD, **change})
+
+
+def test_a_patch_full_of_template_braces_is_parsed_and_trailing_text_ignored():
+    answer = {**GOOD, "fix_target": "app", "patch": "--- a/app/t.html\n+++ b/app/t.html\n@@ -1 +1 @@\n-{% if a %}{{ x }}\n+{% if b %}{{ x }}\n"}
+    text = "Here it is:\n" + json.dumps(answer) + "\nNote: see {{ x }} above."
+    assert diagnose.parse_answer(text)["patch"] == answer["patch"]
+
+
+def test_an_answer_cut_off_at_the_token_limit_is_named_as_such():
+    cut = (json.dumps(GOOD)[:60], "max_tokens")
+    answer = diagnose.diagnose(failure(), {}, [], FakeClient(cut, cut))
+    assert answer["source"] == "error" and "cut off" in answer["root_cause"]
 
 
 def test_one_invalid_answer_is_retried_once():

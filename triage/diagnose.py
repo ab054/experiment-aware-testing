@@ -10,7 +10,7 @@ HERE = Path(__file__).parent
 DEFAULT_MODEL = "claude-sonnet-5-5"  # versioned here, overridable with TRIAGE_MODEL
 MAX_FAILURES = 5          # failures sent to the model per run (cost cap)
 MAX_DIFF_CHARS = 12000    # PR diff budget per call
-MAX_OUTPUT_TOKENS = 1500
+MAX_OUTPUT_TOKENS = 4000  # a template patch with its context lines is long
 
 SCHEMA = json.loads((HERE / "schema.json").read_text())
 SECRET_PATTERNS = [
@@ -64,12 +64,22 @@ def validate(answer: dict) -> None:
 
 
 def parse_answer(text: str) -> dict:
-    match = re.search(r"\{.*\}", text, re.S)
-    if not match:
-        raise ValueError("no JSON object in the answer")
-    answer = json.loads(match.group(0))
-    validate(answer)
-    return answer
+    """The first complete JSON object in the text. Not a greedy `{.*}`: patches to Jinja templates
+    are full of braces, and a greedy match would end inside the patch."""
+    decoder = json.JSONDecoder()
+    for start in (i for i, ch in enumerate(text) if ch == "{"):
+        try:
+            answer, _ = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(answer, dict):
+            validate(answer)
+            return answer
+    raise ValueError("no complete JSON object in the answer")
+
+
+class TruncatedAnswer(ValueError):
+    pass
 
 
 def diagnose(failure: dict, pr: dict, attribution: list[str], client, *, model: str | None = None) -> dict:
@@ -81,6 +91,8 @@ def diagnose(failure: dict, pr: dict, attribution: list[str], client, *, model: 
         try:
             reply = client.messages.create(model=model or os.environ.get("TRIAGE_MODEL", DEFAULT_MODEL),
                                            max_tokens=MAX_OUTPUT_TOKENS, system=system, messages=messages)
+            if getattr(reply, "stop_reason", None) == "max_tokens":
+                raise TruncatedAnswer(f"the answer was cut off at the {MAX_OUTPUT_TOKENS}-token limit")
             text = "".join(block.text for block in reply.content if getattr(block, "type", "") == "text")
             answer = parse_answer(text)
             answer["source"] = "model"
@@ -88,6 +100,7 @@ def diagnose(failure: dict, pr: dict, attribution: list[str], client, *, model: 
         except Exception as error:  # noqa: BLE001 - network, API and parsing errors all end the same way
             last_error = f"{type(error).__name__}: {error}"
             messages = [messages[0], {"role": "assistant", "content": "(invalid)"},
-                        {"role": "user", "content": f"That answer was rejected ({last_error}). Answer again with only the JSON object."}]
+                        {"role": "user", "content": f"That answer was rejected ({last_error}). Answer again with only the JSON object;"
+                                                    " keep evidence to short quotes and the patch to the changed lines with minimal context."}]
     return {"category": None, "fix_target": "none", "root_cause": f"The model gave no usable answer ({last_error}).",
             "evidence": [], "patch": "", "confidence": "low", "source": "error"}
