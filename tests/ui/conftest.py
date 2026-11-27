@@ -37,11 +37,12 @@ def app_server():
 
 
 @pytest.fixture(scope="session")
-def browser() -> Browser:
+def browser(pytestconfig: pytest.Config) -> Browser:
     # Shared and read-only: each test gets its own context (cookies, storage), so nothing leaks.
     with sync_playwright() as p:
         try:
-            b = p.chromium.launch()
+            b = p.chromium.launch(headless=not pytestconfig.getoption("--headed"),
+                                  slow_mo=pytestconfig.getoption("--slowmo"))
         except PlaywrightError as exc:
             if os.environ.get("UI_REQUIRED") == "1":
                 raise

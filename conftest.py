@@ -14,6 +14,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                      help="which variant combinations the UI tests run on (see tools/variant_matrix.py)")
     parser.addoption("--matrix-seed", type=int, default=None, help="seed for the nightly random sample")
     parser.addoption("--results-json", default=None, help="write one JSON record per test (outcome + variants)")
+    parser.addoption("--headed", action="store_true", help="show the browser window while UI tests run")
+    parser.addoption("--slowmo", type=int, default=0, help="slow every browser action down by this many ms")
 
 
 def pytest_configure(config: pytest.Config) -> None:
