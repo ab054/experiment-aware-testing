@@ -1,9 +1,12 @@
 # What runs when, and why:
-#   pull request  unit + contract (all 54 variant combinations, no browser) + API, and the UI
-#                 tests on the `pr` matrix: every variant on its own. Minutes, blocks merge.
-#   push to main  the same, with the UI on the `main` matrix: + every pair of variants that share
-#                 a page zone (they can interact).
-#   nightly       the `nightly` matrix: + all pairs across experiments + a dated random sample.
+#   pull request  select: which jobs the changed files need (docs only -> none, no browser
+#                 involved -> fast only, anything else -> both).
+#                 fast: unit + contract (all 72 variant combinations, no browser) + API.
+#                 ui: the browser on the `pr` matrix, every variant on its own.
+#                 triage: if a test failed, an AI diagnosis per failure, with the patch tried in a
+#                 scratch copy, posted as one PR comment. It never pushes.
+#   push to main  everything, UI on the `main` matrix (+ every pair of variants sharing a page zone).
+#   nightly       everything, UI on the `nightly` matrix (+ all pairs + a dated random sample).
 #   manual        any matrix, optionally with a planted experiment bug to demo attribution.
 name: CI
 
@@ -32,10 +35,34 @@ concurrency:
 
 env:
   PDP_SEEDED_BUG: ${{ inputs.seeded_bug != 'none' && inputs.seeded_bug || '' }}
+  MATRIX: ${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'schedule' && 'nightly' || inputs.matrix || 'main' }}
 
 jobs:
+  select:
+    name: Select jobs
+    runs-on: ubuntu-24.04
+    outputs:
+      run_fast: ${{ steps.select.outputs.run_fast }}
+      run_ui: ${{ steps.select.outputs.run_ui }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          files=""
+          if [ -n "$BASE" ]; then files=$(git diff --name-only "$BASE"...HEAD || true); fi
+          python -m tools.select_jobs --files $files
+
   fast:
     name: Unit, contract, API
+    needs: select
+    if: needs.select.outputs.run_fast == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -61,10 +88,11 @@ jobs:
           path: artifacts/
 
   ui:
-    name: UI (${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'schedule' && 'nightly' || inputs.matrix || 'main' }} matrix)
+    name: UI in the browser
+    needs: select
+    if: needs.select.outputs.run_ui == 'true'
     runs-on: ubuntu-24.04
     env:
-      MATRIX: ${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'schedule' && 'nightly' || inputs.matrix || 'main' }}
       UI_REQUIRED: "1"  # a missing browser fails the job instead of skipping the tests
     steps:
       - uses: actions/checkout@v7
@@ -80,22 +108,88 @@ jobs:
         run: >
           pytest -m ui --matrix "$MATRIX" -n auto --reruns 1 --reruns-delay 1
           --results-json artifacts/ui.json --junitxml artifacts/ui-junit.xml
+          --html artifacts/report.html --self-contained-html
           --alluredir artifacts/allure-results
-      - name: Failure attribution
+      - name: Failure attribution and report links
         if: always()
-        run: python -m tools.attribute_failures artifacts/ui.json --summary "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "UI matrix: \`$MATRIX\`" >> "$GITHUB_STEP_SUMMARY"
+          python -m tools.attribute_failures artifacts/ui.json --summary "$GITHUB_STEP_SUMMARY"
+          {
+            echo ""
+            echo "**Reports:** artifact \`ui-results-$MATRIX\` on [this run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}#artifacts):"
+            echo "\`report.html\` (every test with its variants), and per failed test in \`ui/<test>/\`:"
+            echo "screenshot, page HTML, \`variants.json\` and \`trace.zip\` (open with \`playwright show-trace\` or trace.playwright.dev)."
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ui-results-${{ env.MATRIX }}
           path: artifacts/
 
+  triage:
+    name: AI failure triage
+    needs: [fast, ui]
+    if: >-
+      always() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (needs.fast.result == 'failure' || needs.ui.result == 'failure')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m playwright install --with-deps chromium  # to re-run a UI test with the proposed fix
+      - uses: actions/download-artifact@v8
+        with:
+          path: results
+          pattern: "*-results*"
+      - name: Diagnose the failures
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: >-
+          python -m triage
+          --junit results/fast-results/fast-junit.xml results/ui-results-pr/ui-junit.xml
+          --results results/fast-results/fast.json results/ui-results-pr/ui.json
+          --artifacts results/ui-results-pr/ui --base "$BASE_SHA" --head HEAD
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -s triage-report.md ]; then
+            gh pr comment "$PR_NUMBER" --body-file triage-report.md --edit-last --create-if-none
+            cat triage-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: triage
+          path: |
+            triage-results.json
+            triage-report.md
+          if-no-files-found: ignore
+
   result:
     name: CI result
-    needs: [fast, ui]
+    needs: [select, fast, ui]
     if: always()
     runs-on: ubuntu-24.04
     steps:
       - run: |
-          echo "fast=${{ needs.fast.result }} ui=${{ needs.ui.result }}"
-          test "${{ needs.fast.result }}" = success && test "${{ needs.ui.result }}" = success
+          echo "select=${{ needs.select.result }} fast=${{ needs.fast.result }} ui=${{ needs.ui.result }}"
+          test "${{ needs.select.result }}" = success
+          for r in "${{ needs.fast.result }}" "${{ needs.ui.result }}"; do
+            [ "$r" = success ] || [ "$r" = skipped ] || exit 1
+          done

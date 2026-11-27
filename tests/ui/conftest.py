@@ -2,13 +2,13 @@
 
 Each test that takes `variants` is generated once per combination of the selected matrix tier
 (`--matrix pr|main|nightly`). The `pdp` fixture opens the product page in that combination,
-proves it was served, and records it. On failure, screenshot, DOM and variants are saved.
+proves it was served, and records it. On failure, screenshot, DOM, variants and a Playwright
+trace are saved to artifacts/ui/<test>/.
 """
 from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 
 import pytest
@@ -17,9 +17,9 @@ from playwright.sync_api import Browser, Error as PlaywrightError, sync_playwrig
 from tests.framework.experiment_context import ExperimentContext
 from tests.framework.product_page import ProductPage
 from tests.framework.server import AppServer
+from tools.artifacts import folder_for
 from tools.variant_matrix import combo_id, tier
 
-ARTIFACTS = Path("artifacts/ui")
 SKU = "MC-001"
 
 
@@ -63,10 +63,16 @@ def page(browser: Browser, app_server: AppServer, experiment: ExperimentContext,
     context = browser.new_context(viewport={"width": 1280, "height": 800})
     context.add_cookies(experiment.cookies(app_server.base_url))
     context.set_default_timeout(5_000)
+    # A Playwright trace for every test; kept only when the test fails. Open it with
+    # `playwright show-trace trace.zip`: every action with DOM snapshot, network and console.
+    context.tracing.start(screenshots=True, snapshots=True, sources=True)
     page = context.new_page()
     yield page
     if _failed(request.node):
-        _save_artifacts(request.node, page, experiment)
+        folder = _save_artifacts(request.node, page, experiment)
+        context.tracing.stop(path=str(folder / "trace.zip"))
+    else:
+        context.tracing.stop()
     context.close()
 
 
@@ -89,8 +95,8 @@ def _failed(node: pytest.Item) -> bool:
                for when in ("setup", "call"))
 
 
-def _save_artifacts(node: pytest.Item, page, experiment: ExperimentContext) -> None:
-    folder = ARTIFACTS / re.sub(r"[^\w.=,-]+", "_", node.nodeid)[-150:]
+def _save_artifacts(node: pytest.Item, page, experiment: ExperimentContext) -> Path:
+    folder = folder_for(node.nodeid)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "variants.json").write_text(json.dumps(experiment.combo, indent=2, sort_keys=True))
     try:
@@ -103,3 +109,4 @@ def _save_artifacts(node: pytest.Item, page, experiment: ExperimentContext) -> N
         allure.attach.file(str(folder / "screenshot.png"), "screenshot", allure.attachment_type.PNG)
     except Exception:
         pass
+    return folder
