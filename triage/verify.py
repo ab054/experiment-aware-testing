@@ -44,6 +44,11 @@ def check_patch(patch: str, fix_target: str) -> str | None:
     return None
 
 
+def _apply(patch: str, repo: Path, *flags: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "apply", "--whitespace=nowarn", *flags, "-"], input=patch, text=True,
+                          cwd=repo, capture_output=True)
+
+
 def verify(patch: str, fix_target: str, test_id: str, repo: Path, *, timeout: int = 300) -> tuple[str, str]:
     """Returns (status, detail)."""
     if not patch:
@@ -54,14 +59,17 @@ def verify(patch: str, fix_target: str, test_id: str, repo: Path, *, timeout: in
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp) / "repo"
         shutil.copytree(repo, scratch, ignore=IGNORE)
-        applied = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=patch, text=True,
-                                 cwd=scratch, capture_output=True)
+        applied = _apply(patch, scratch)
         if applied.returncode:
-            return REJECTED, "the patch does not apply: " + applied.stderr.strip()[:300]
+            # Models often miscount the lines in a hunk header (@@ -46,10 +46,11 @@ for a 9-line
+            # hunk). The hunk body is what matters, so try again with the counts recomputed from it.
+            recounted = _apply(patch, scratch, "--recount")
+            if recounted.returncode:
+                return REJECTED, "the patch does not apply: " + applied.stderr.strip()[:300]
         try:
             run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", test_id],
                                  cwd=scratch, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             return DID_NOT_HELP, "the re-run timed out"
-        tail = "\n".join(run.stdout.strip().splitlines()[-2:])
-        return (VERIFIED if run.returncode == 0 else DID_NOT_HELP), tail
+        last = (run.stdout.strip().splitlines() or [""])[-1].strip()
+        return (VERIFIED if run.returncode == 0 else DID_NOT_HELP), last

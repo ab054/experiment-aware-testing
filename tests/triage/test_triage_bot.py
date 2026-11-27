@@ -199,6 +199,13 @@ def test_a_patch_that_does_not_fix_it_is_reported_as_such(mini_repo):
     assert verify.verify(USELESS, "app", TEST, mini_repo)[0] == verify.DID_NOT_HELP
 
 
+def test_a_patch_with_miscounted_hunk_header_is_still_applied(mini_repo):
+    # the body is right, the header claims one line more than it has (a common model mistake)
+    miscounted = FIX.replace("@@ -1,2 +1,2 @@", "@@ -1,3 +1,3 @@")
+    status, detail = verify.verify(miscounted, "app", TEST, mini_repo)
+    assert status == verify.VERIFIED and detail.startswith("1 passed")
+
+
 def test_a_patch_that_does_not_apply_is_rejected(mini_repo):
     status, detail = verify.verify(FIX.replace("a - b", "something else"), "app", TEST, mini_repo)
     assert status == verify.REJECTED and "does not apply" in detail
@@ -256,6 +263,9 @@ def test_the_planted_experiment_bug_end_to_end(tmp_path, monkeypatch):
     write_junit(junit, "tests.contract.test_experiment_contract", test_name, message="missing ['price']")
     template = ROOT / "app/templates/pdp.html"
     before = template.read_text().splitlines(keepends=True)
+    switch = ' and seeded_bug == "installments_hides_price"'
+    if not any(switch in line for line in before):
+        pytest.fail("the template no longer has the planted-bug switch this test patches; update the test with it")
     after = [line.replace(' and seeded_bug == "installments_hides_price"', " and false") for line in before]
     patch = "".join(difflib.unified_diff(before, after, "a/app/templates/pdp.html", "b/app/templates/pdp.html"))
     answer = {"category": "experiment_bug", "fix_target": "app", "evidence": ["missing ['price']"], "confidence": "high",
