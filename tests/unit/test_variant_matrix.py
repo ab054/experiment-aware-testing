@@ -4,7 +4,7 @@ import itertools
 import pytest
 
 from app.experiments import CONTROL, load
-from tools.variant_matrix import all_combinations, combo_id, pairwise, tier, zones
+from tools.variant_matrix import all_combinations, combo_id, for_test, pairwise, tier, zones
 
 pytestmark = pytest.mark.unit
 
@@ -43,3 +43,31 @@ def test_nightly_sample_is_reproducible_from_its_seed():
 def test_ids_name_only_what_differs_from_control():
     assert combo_id({k: CONTROL for k in CONFIG.experiments}) == "all-control"
     assert combo_id({k: CONTROL for k in CONFIG.experiments} | {"cta_position": "top"}) == "cta_position=top"
+
+
+# --- which combinations a single test runs on -----------------------------------------------
+
+def test_a_core_flow_test_runs_on_the_whole_tier():
+    combos = tier("main", CONFIG)
+    assert for_test(combos, CONFIG) == combos
+
+
+def test_an_experiment_test_runs_only_where_its_variant_is_on():
+    combos = tier("main", CONFIG)
+    picked = for_test(combos, CONFIG, experiment=("cta_position", "sticky"))
+    assert picked and all(c["cta_position"] == "sticky" for c in picked)
+    assert len(picked) < len(combos)
+
+
+def test_an_experiment_test_still_runs_when_the_tier_lacks_its_variant():
+    picked = for_test(tier("smoke", CONFIG), CONFIG, experiment=("cta_position", "sticky"))
+    assert picked == [{k: CONTROL for k in CONFIG.experiments} | {"cta_position": "sticky"}]
+
+
+def test_an_out_of_bucket_test_runs_only_on_all_control():
+    assert for_test(tier("nightly", CONFIG, seed=1), CONFIG, out_of_bucket=True) == [{k: CONTROL for k in CONFIG.experiments}]
+
+
+def test_an_experiment_test_naming_an_unknown_variant_is_an_error():
+    with pytest.raises(KeyError):
+        for_test(tier("pr", CONFIG), CONFIG, experiment=("cta_position", "middle"))

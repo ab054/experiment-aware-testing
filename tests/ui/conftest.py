@@ -1,7 +1,8 @@
 """Browser fixtures for the UI tests.
 
 Each test that takes `variants` is generated once per combination of the selected matrix tier
-(`--matrix pr|main|nightly`). The `pdp` fixture opens the product page in that combination,
+(`--matrix pr|main|nightly`), narrowed by its marker: `experiment(key, variant)` keeps the
+combinations with that variant on, `out_of_bucket` keeps only all-control. The `pdp` fixture opens the product page in that combination,
 proves it was served, and records it. On failure, screenshot, DOM, variants and a Playwright
 trace are saved to artifacts/ui/<test>/.
 """
@@ -18,15 +19,23 @@ from tests.framework.experiment_context import ExperimentContext
 from tests.framework.product_page import ProductPage
 from tests.framework.server import AppServer
 from tools.artifacts import folder_for
-from tools.variant_matrix import combo_id, tier
+from app.experiments import load
+from tools.variant_matrix import combo_id, for_test, tier
 
 SKU = "MC-001"
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
-    if "variants" in metafunc.fixturenames:
-        combos = tier(metafunc.config.getoption("--matrix"), seed=metafunc.config.getoption("--matrix-seed"))
-        metafunc.parametrize("variants", combos, ids=[combo_id(c) for c in combos])
+    if "variants" not in metafunc.fixturenames:
+        return
+    combos = tier(metafunc.config.getoption("--matrix"), seed=metafunc.config.getoption("--matrix-seed"))
+    marker = metafunc.definition.get_closest_marker("experiment")
+    try:
+        combos = for_test(combos, load(), experiment=tuple(marker.args) if marker else None,
+                          out_of_bucket=metafunc.definition.get_closest_marker("out_of_bucket") is not None)
+    except KeyError as exc:
+        raise pytest.UsageError(f"{metafunc.definition.nodeid}: {exc}") from exc
+    metafunc.parametrize("variants", combos, ids=[combo_id(c) for c in combos])
 
 
 @pytest.fixture(scope="session")

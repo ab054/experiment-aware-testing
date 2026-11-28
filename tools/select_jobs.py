@@ -22,7 +22,7 @@ EVERYTHING = frozenset({FAST, UI})
 # (patterns, jobs, why) - first match wins
 RULES: list[tuple[tuple[str, ...], frozenset[str], str]] = [
     (("tests/unit/*", "tests/api/*", "tests/contract/*", "tests/triage/*", "triage/*",
-      "tools/attribute_failures.py", "tools/select_jobs.py"), frozenset({FAST}), "no browser involved"),
+      "tools/attribute_failures.py", "tools/select_jobs.py", "tools/srm.py"), frozenset({FAST}), "no browser involved"),
     (("app/*", "tests/ui/*", "tests/framework/*", "tools/*", "conftest.py", "pytest.ini",
       "requirements*.txt", ".github/*", "Dockerfile"), EVERYTHING, "can change what the page or the browser tests do"),
     # last, so a Markdown file that is code (triage/prompt.md) is matched by its folder first
