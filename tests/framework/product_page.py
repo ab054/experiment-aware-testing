@@ -96,3 +96,13 @@ class ProductPage:
 
     def form_error(self) -> Locator:
         return self.page.get_by_test_id("form-error")
+
+    # --- geometry, for the few tests whose variant *is* about position ---------------------
+    def top_of(self, capability: str) -> float:
+        box = self.element(capability).bounding_box()
+        assert box is not None, f"{capability} is not rendered"
+        return box["y"] + self.page.evaluate("window.scrollY")  # page coordinates, not viewport
+
+    def scroll_to(self, where: str) -> None:
+        y = "document.body.scrollHeight" if where == "bottom" else "0"
+        self.page.evaluate(f"window.scrollTo(0, {y})")

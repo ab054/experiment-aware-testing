@@ -24,10 +24,61 @@ and the trade-off.
 | Part 2: flakiness and reliability | [2.4](#24-reducing-flakiness-and-improving-reliability) |
 | Part 2: CI/CD, what runs when and why | [2.5](#25-cicd-what-runs-when-and-why) |
 | Part 2: observability, which experiment caused a failure | [2.6](#26-observability-which-experiment-caused-a-failure) |
-| Thought process and trade-offs | [Before solving](#before-solving-assumptions-and-questions), [Trade-offs](#trade-offs) |
+| Thought process and trade-offs | [The approach](#the-approach), [Before solving](#before-solving-assumptions-and-questions), [Trade-offs](#trade-offs) |
 
 Also covered, because the live session goes there: [an incident path](#when-a-variant-breaks-production)
 and [how AI was used](#using-ai).
+
+---
+
+## The approach
+
+An experiment raises three different questions, and each needs its own kind of test:
+
+| Question | Kind of test | Marker | Runs on | Owned by |
+|---|---|---|---|---|
+| Did we break the product for the users in **no** experiment? | **Out of bucket**: the plain page most users see | `@pytest.mark.out_of_bucket` | all-control only | QA, permanent |
+| Does the **new feature** work for users **in** the bucket? | **Experiment test**: what this variant is for (the sticky CTA stays in view while scrolling; installments are a quarter of the price) | `@pytest.mark.experiment("cta_position", "sticky")` | only combinations with that variant on | the team running the experiment |
+| Does the experiment break **the shared flows** for users in the bucket? | **Core flows**: details, price, add to cart, in every bucket | none | every combination in the tier | QA, permanent |
+
+Why all three. Core flows alone stay green when a variant silently degrades into control: if the
+sticky CTA stops sticking, it is still there and still clickable. I checked exactly that: with the
+sticky style removed, all 36 core-flow runs passed and only
+`test_sticky_cta_stays_in_view_while_scrolling` failed. The same for installments computed as a
+third of the price instead of a quarter.
+
+**Tests live and die with their experiment.** An experiment test is written with the experiment.
+When it ends, the winning variant becomes the new control and its test moves into the core
+flows; the losing variants are deleted together with their tests. Without that rule the suite
+grows as fast as the experiments do. `tests/contract/test_experiment_coverage.py` enforces the
+start of the cycle: a pull request that adds a variant without an experiment test fails.
+
+**Not the full matrix.** Four experiments make 72 page versions; ten would make 59,049. So:
+everything is checked cheaply (the render contract renders all 72 without a browser), and the
+browser runs a selection that grows with the pipeline stage: control, each variant on its own,
+then every pair of variants that share a zone of the page, then a seeded random sample nightly.
+Almost all interaction bugs need two factors, which pairs cover. Details in [2.1](#21-the-variant-explosion).
+
+**Allocation, and the salt.** A user's variant is `hash(salt, experiment, user id)` mapped onto the
+weights. It is deterministic: the same user always sees the same variant, with nothing stored.
+The experiment key in the hash makes experiments independent. The **salt** is a string mixed
+into the hash; without it the same users would land in the first 20% of every experiment and be
+the test subjects every time. Changing the salt reshuffles everyone, which is how an experiment
+is restarted from a clean slate.
+
+**Do the right shares of users see each variant?** Two checks:
+
+* Before production: unit tests allocate 20,000 users and compare shares with the weights; and
+  `python -m tools.srm --simulate 100000` runs the real allocation code through a chi-square test.
+* In production: a **sample ratio mismatch (SRM)** check on real exposure counts per variant
+  (`python -m tools.srm cta_position control=40210 top=20110 ...`). If the counts differ from the
+  weights more than chance allows (p < 0.001), users are being lost or moved between allocation and
+  the page: a variant that errors before logging, a redirect, a cache. The experiment cannot be
+  analysed, and it is often the first sign that a variant is broken in production.
+
+**And in production itself:** the same tests run against production with test users targeted
+into a variant (in bucket) and test users in control (out of bucket), every few minutes; errors
+and add-to-cart rate are tagged with the variant, and a variant drifting from control alerts.
 
 ---
 
@@ -56,9 +107,9 @@ the explanations.
 | Problem | Answer here | Evidence |
 |---|---|---|
 | UI tests frequently break due to layout changes | Locate by test id and accessible role, never by position; behaviour assertions; strategies for controls whose structure varies | The same 4 tests pass on all 4 CTA positions and both size-selector structures |
-| Test coverage is inconsistent across variants | Every one of the 72 versions is checked by the render contract on every PR; the browser runs a tiered matrix that covers every variant on PR and every pair of interacting variants on main | `tests/contract`, `tools/variant_matrix.py` |
+| Test coverage is inconsistent across variants | Every one of the 72 versions is checked by the render contract on every PR; the browser runs a tiered matrix that covers every variant on PR and every pair of interacting variants on main; every variant must have a test of what it is for, and a PR that adds a variant without one fails | `tests/contract`, `tools/variant_matrix.py`, `tests/ui/test_experiment_features.py` |
 | Failures are hard to attribute to specific experiments | Every result carries its variants; an attribution report compares failure rates with and without each variant | Planted bug → "Suspect: `price_display=installments`. All 24 failures ran in it, and none of the 48 runs without it failed." |
-| Regression suites become slow and unreliable | Checks pushed to the cheapest layer, tiered matrix, parallel runs, forced and verified variants, isolated data, retries recorded as flaky | 175 tests without a browser in ~3 s; UI 36 runs on PR in ~12 s; docs-only PRs start no test job; no flaky runs in repeated runs |
+| Regression suites become slow and unreliable | Checks pushed to the cheapest layer, tiered matrix, parallel runs, forced and verified variants, isolated data, retries recorded as flaky | 208 tests without a browser in ~3 s; UI 46 runs on PR in ~12 s; docs-only PRs start no test job; no flaky runs in repeated runs |
 
 ---
 
@@ -92,6 +143,11 @@ is therefore tested separately (deterministic per user, follows the weights with
 | Add to cart | `test_choosing_a_size_and_adding_to_cart_adds_one_item` | Size, then Add to cart: status message, header count, and the cart line in the API at the catalog price |
 | Add to cart, negative | `test_add_to_cart_without_a_size_asks_for_one` | Validation message, nothing added |
 
+These four prove that nothing broke **in any bucket**. What each variant is *for* (the sticky CTA
+stays in view, installments are a quarter of the price, the top CTA sits above the title) is
+checked by one experiment test per variant in `tests/ui/test_experiment_features.py`, and the
+plain page by the out-of-bucket tests. See [The approach](#the-approach).
+
 Pricing is also covered below the UI: `tests/api/test_api.py` adds to cart in every variant of the
 PR matrix and checks the charged price is the catalog price.
 
@@ -124,11 +180,14 @@ app/                          the system under test (minimal on purpose)
 tests/
   framework/                  experiment context, page object, app server, results plugin
   unit/  contract/  api/  ui/ one folder per layer; every test carries its layer marker
+    ui/test_pdp_core_flows.py        core flows, in every bucket
+    ui/test_experiment_features.py   out-of-bucket page, and what each variant is for
   triage/                     the AI triage bot, tested with a fake model
 tools/
   variant_matrix.py           which combinations each pipeline tier runs
   attribute_failures.py       which variant the failures point at
   select_jobs.py              which CI jobs a pull request needs
+  srm.py                      sample ratio mismatch: do variants get their configured share of users
 triage/                       AI triage of failed tests (see Using AI)
 ```
 
@@ -156,7 +215,9 @@ def test_choosing_a_size_and_adding_to_cart_adds_one_item(pdp, app_server, exper
 below the fold), `sticky` (a bar fixed to the viewport). `ProductPage.add_to_cart()` locates it by
 test id, asserts there is **exactly one**, scrolls it into view, checks it is visible, and clicks.
 The render contract also asserts exactly one CTA in all 72 versions, so a variant that renders two
-(or none) fails before any browser runs.
+(or none) fails before any browser runs. Each position also has its own experiment test: `top` is
+above the title, `bottom` is below the fold and after everything else, `sticky` stays in view
+while the page scrolls.
 
 **Missing elements due to experiment bugs.** The expected elements come from the config:
 `recommendations=off` removes the module on purpose, so its absence passes and its presence
@@ -185,6 +246,8 @@ python -m tools.attribute_failures artifacts/r.json
 pytest -m ui --html artifacts/report.html --self-contained-html     # HTML report with variants
 playwright show-trace artifacts/ui/<failed test>/trace.zip         # step-by-step replay of a failure
 python -m tools.select_jobs --files README.md app/templates/pdp.html  # which CI jobs a change needs
+python -m tools.srm --simulate 100000                               # do variants get their share of users?
+pytest -m ui -k experiment_features --headed --slowmo 400           # watch the per-variant tests
 ```
 
 ```text
@@ -215,6 +278,9 @@ mostly redundant. **Check everything cheaply; run the browser selectively.**
 | UI, `main` tier | + **every pair of variants within a page zone** (all-pairs) | 18 versions, 72 runs | ~12 s |
 | UI, `nightly` tier | + all pairs across experiments + a **random sample** seeded by date (printed for replay) | 30 versions, 120 runs | ~16 s parallel |
 
+On top of these core-flow runs, the out-of-bucket tests run once (all-control) and each experiment
+test runs only on the versions with its variant on: 46 / 101 / 187 browser runs in total per tier.
+
 Why pairs: most interaction bugs need two factors (a sticky CTA covering the installments text).
 All-pairs covers every two-factor combination with a handful of versions. **Zones** keep it
 focused: an experiment below the fold does not interact with the buy box.
@@ -234,10 +300,10 @@ The rule: **each check on the cheapest layer that can catch it**.
 
 | Layer | Here | What it owns | Count |
 |---|---|---|---|
-| Unit | `tests/unit`, `tests/triage` | Allocation (deterministic, weights, independence, disabled experiments, overrides, YAML pitfalls), matrix coverage guarantees, attribution, CI job selection, the triage bot with a fake model | 77 |
-| Integration (contract) | `tests/contract` | The app rendered with the real config, in-process, for all 72 versions; the config itself is valid | 82 |
+| Unit | `tests/unit`, `tests/triage` | Allocation (deterministic, weights, independence, disabled experiments, overrides, YAML pitfalls), sample ratio mismatch, matrix coverage and per-test selection, attribution, CI job selection, the triage bot with a fake model | 101 |
+| Integration (contract) | `tests/contract` | The app rendered with the real config, in-process, for all 72 versions; the config itself is valid; every variant has an experiment test | 91 |
 | API | `tests/api` | Price, sizes and cart are the same in every variant; assignments stable per user and exposed in DOM, API and header; bad overrides rejected | 16 |
-| UI | `tests/ui` | Core shopper flows in a real browser on the selected matrix | 36 / 72 / 120 runs |
+| UI | `tests/ui` | Core flows on the selected matrix, out-of-bucket page, and one test per variant of what it is for | 46 / 101 / 187 runs |
 
 "A variant forgot the price" is a contract check. "A variant charges a different price" is an
 API check. The browser is for what only a browser can show: the flow works for a shopper.
@@ -253,6 +319,7 @@ an element). The UI tests check visibility for the flows that matter, on the tie
 | Capability model | Variants declare what they add or remove; tests assert against that | `app/experiments.py`, `app/contract.py` |
 | Page object with strategies | Elements by test id and role; strategy per control structure | `tests/framework/product_page.py` |
 | Matrix tiers | One option, `--matrix` with smoke, pr, main or nightly; the same tests serve every pipeline stage | `tools/variant_matrix.py`, `tests/ui/conftest.py` |
+| Test kinds by marker | `experiment(key, variant)` runs a test only where that variant is on; `out_of_bucket` only on all-control; no marker: every combination | `tools/variant_matrix.py` (`for_test`), `tests/ui/conftest.py` |
 | Results with variants | One JSON record per test (outcome, retries, variants), JUnit, Allure labels `experiment=key=value` | `tests/framework/results.py` |
 | Failure artifacts | Screenshot, DOM, `variants.json` and a Playwright trace per failed test, also on setup failures | `tests/ui/conftest.py` |
 | HTML report | pytest-html report with a **Variants** column on every row | `conftest.py` |
@@ -290,7 +357,7 @@ counted and reported, not hidden.
 | Merge to main | Same, UI on the `main` tier | Catches interactions between variants before deploy |
 | Nightly | UI on the `nightly` tier | Broad coverage off the critical path; a failure opens a ticket, not a red PR |
 | Experiment launch or ramp-up | Contract + UI for that experiment's variants, against staging with the real flag service | The riskiest moment in an experiment's life |
-| Production | A synthetic shopper per live variant (view PDP, add to cart, no checkout); errors and add-to-cart rate tagged by variant | What tests cannot see: real data, real traffic, real targeting |
+| Production | A synthetic shopper per live variant (in bucket, through targeting) and one in control (out of bucket): view PDP, add to cart, no checkout. Errors and add-to-cart rate tagged by variant. A sample ratio mismatch check on exposure counts every few hours (`tools/srm.py`) | What tests cannot see: real data, real traffic, real targeting |
 
 Implemented in `.github/workflows/ci.yml`: a selection job (`tools/select_jobs.py`: first matching
 rule wins, anything unknown or any non-PR run selects everything), the fast and UI jobs in
@@ -319,6 +386,8 @@ one-line change if cost matters more.
   evidence, and a proposed patch that was applied in a scratch copy and re-run.
 * **Over time**: Allure or a dashboard filtered by `experiment` label shows which variants fail
   most and which are flaky.
+* **Sample ratio mismatch** (`tools/srm.py`): when a variant's share of users drifts from its
+  weight, something between allocation and the page is losing users in that variant.
 * **In production**: the same idea on telemetry. Tag errors and add-to-cart conversion with the
   assignment, and alert when a variant departs from control.
 
@@ -332,6 +401,7 @@ one-line change if cost matters more.
 | What tests assert | Capabilities and behaviour | Layout and visual position | Survives the layout changes experiments exist to make |
 | Expected elements | Declared per variant in the config | Hard-coded per test | One line per new variant; the cost is that the config must be right |
 | Coverage of combinations | All versions in the render contract; tiered subset in the browser | Every version in the browser | Seconds instead of hours; pairwise misses three-way bugs, which the nightly sample and monitoring backstop |
+| Per-variant tests | One experiment test per variant, required by a contract test, deleted with the variant | Only generic core flows | Core flows cannot see a variant that silently stops doing its job; the cost is a test to write and retire with each variant |
 | Retries | One, counted as flaky | None, or several silent ones | Measures instability without hiding it |
 | Fast and UI jobs | In parallel | UI after fast | Faster feedback, more runner minutes |
 | Visual regression | Not included | Screenshot diffs | Experiments change visuals by design; diffs would be noise. Screenshots are kept as evidence. |
@@ -430,8 +500,8 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 playwright install chromium
 
-pytest                                   # everything: 211 tests
-pytest -m "unit or contract or api"      # no browser: 175 tests, about 3 s
+pytest                                   # everything: 254 tests
+pytest -m "unit or contract or api"      # no browser: 208 tests, about 3 s
 pytest -m ui --matrix main -n 4          # the browser on the main tier, in parallel
 pytest -m ui --matrix smoke --headed --slowmo 500    # watch the tests drive a visible browser
 

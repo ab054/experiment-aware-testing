@@ -96,6 +96,25 @@ def tier(name: str, config: Config | None = None, seed: int | None = None) -> li
     return _unique(combos)
 
 
+def for_test(combos: list[Combo], config: Config, *, experiment: tuple[str, str] | None = None,
+             out_of_bucket: bool = False) -> list[Combo]:
+    """The combinations one test runs on, out of a tier.
+
+    * a core-flow test (no marker) runs on all of them: it must work in every bucket;
+    * an experiment test, `@pytest.mark.experiment("cta_position", "sticky")`, runs only where that
+      variant is on: it checks what the variant is for, so it has nothing to check elsewhere;
+    * an out-of-bucket test, `@pytest.mark.out_of_bucket`, runs only with every experiment at
+      control: the page most users see.
+    """
+    if out_of_bucket:
+        return [baseline(config)]
+    if experiment:
+        key, name = experiment
+        config.experiments[key].variant(name)  # an unknown experiment or variant is a usage error
+        return [c for c in combos if c[key] == name] or [baseline(config) | {key: name}]
+    return combos
+
+
 def nightly_seed() -> int:
     return int(date.today().strftime("%Y%m%d"))
 
