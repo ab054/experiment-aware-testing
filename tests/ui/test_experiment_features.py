@@ -36,8 +36,10 @@ def test_top_cta_is_above_the_product_title(pdp):
 
 
 @pytest.mark.experiment("cta_position", "bottom")
-def test_bottom_cta_is_below_the_fold_and_after_everything_else(pdp):
-    expect(pdp.element("add_to_cart")).not_to_be_in_viewport()
+def test_bottom_cta_comes_after_everything_else(pdp):
+    # Order, not "below the fold": how long the page is depends on other experiments. With
+    # recommendations=off the page is short and the bottom CTA fits on the first screen; an
+    # earlier version of this test asserted the fold and failed nightly on exactly that pair.
     for other in ("title", "price", "size_selector", "recommendations"):
         if pdp.has(other):
             assert pdp.top_of("add_to_cart") > pdp.top_of(other), f"CTA is above {other}"
