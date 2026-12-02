@@ -216,8 +216,8 @@ below the fold), `sticky` (a bar fixed to the viewport). `ProductPage.add_to_car
 test id, asserts there is **exactly one**, scrolls it into view, checks it is visible, and clicks.
 The render contract also asserts exactly one CTA in all 72 versions, so a variant that renders two
 (or none) fails before any browser runs. Each position also has its own experiment test: `top` is
-above the title, `bottom` is below the fold and after everything else, `sticky` stays in view
-while the page scrolls.
+above the title, `bottom` comes after everything else, `sticky` stays in view while the page
+scrolls.
 
 **Missing elements due to experiment bugs.** The expected elements come from the config:
 `recommendations=off` removes the module on purpose, so its absence passes and its presence
@@ -290,6 +290,13 @@ config or template diff), and **retire finished experiments quickly**. Every exp
 divides the space by k.
 
 `python -m tools.variant_matrix --tier main --list` prints the set and why.
+
+**It already earned its keep.** I treated the page zones as independent, so a buy-box experiment
+and the below-the-fold recommendations meet only in the nightly all-pairs run. That run failed:
+the `bottom` CTA test asserted "below the fold", but with `recommendations=off` the page is short
+and the CTA fits on the first screen. The product was right and the test had baked in a page
+length that another experiment controls. The fix asserts order instead of position on the screen.
+It is the kind of cross-zone interaction the nightly tier exists for.
 
 **Trade-off.** Pairwise misses bugs that need three variants at once. The nightly random sample
 is the safety net for those, and production monitoring by variant is the last one.
